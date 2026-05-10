@@ -1,52 +1,85 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, onMounted } from 'vue';
 import axios from 'axios';
+
+interface HistoryRecord {
+  city: string;
+  time: string;
+}
+
+const STORAGE_KEY = 'weather_search_history';
+const MAX_HISTORY = 10;
 
 const city = ref('北京');
 const weatherData = ref<any>(null);
 const loading = ref(false);
 const error = ref('');
-
 const displayedCity = ref('Beijing');
+const historyList = ref<HistoryRecord[]>([]);
 
 const emit = defineEmits(['weatherUpdate']);
+
+const loadHistory = () => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      historyList.value = JSON.parse(raw);
+    }
+  } catch {
+    historyList.value = [];
+  }
+};
+
+const saveHistory = () => {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(historyList.value));
+};
+
+const addHistory = (cityName: string) => {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const timeStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+  historyList.value = historyList.value.filter(h => h.city !== cityName);
+  historyList.value.unshift({ city: cityName, time: timeStr });
+  if (historyList.value.length > MAX_HISTORY) {
+    historyList.value = historyList.value.slice(0, MAX_HISTORY);
+  }
+  saveHistory();
+};
+
+const queryFromHistory = (record: HistoryRecord) => {
+  city.value = record.city;
+  fetchWeather();
+};
 
 const fetchWeather = async () => {
   if (!city.value) return;
   loading.value = true;
   error.value = '';
   try {
-    // Call the proxied path
     const res = await axios.get(`/api/weather/${encodeURIComponent(city.value)}?format=j1`);
-    console.log('res:', res);
-    
-    // wttr.in format:
-    // {
-    //   current_condition: [{ temp_C: "20", weatherDesc: [{ value: "Sunny" }] }],
-    //   weather: [{ date: "2023-01-01", maxtempC: "22", mintempC: "15", ... }]
-    // }
 
     if (res.data && res.data.current_condition && res.data.current_condition.length > 0) {
       const current = res.data.current_condition[0];
       const forecasts = res.data.weather || [];
-      
+
       weatherData.value = {
         wendu: current.temp_C,
         ganmao: current.weatherDesc[0].value,
         forecast: forecasts.map((day: any) => ({
           date: day.date,
-          type: day.hourly && day.hourly.length > 0 ? day.hourly[4].weatherDesc[0].value : '', // Mid-day weather
+          type: day.hourly && day.hourly.length > 0 ? day.hourly[4].weatherDesc[0].value : '',
           low: day.mintempC + '°C',
           high: day.maxtempC + '°C',
-          fengxiang: '' // wttr.in doesn't give simple string for wind direction in daily summary easily
+          fengxiang: ''
         }))
       };
 
-      // Update displayed city only on success
       displayedCity.value = city.value;
 
-      // Emit the type from current weather description
       emit('weatherUpdate', current.weatherDesc[0].value);
+
+      addHistory(city.value);
     } else {
       error.value = 'City not found or API unavailable.';
     }
@@ -58,8 +91,10 @@ const fetchWeather = async () => {
   }
 };
 
-// Initial fetch
-fetchWeather();
+onMounted(() => {
+  loadHistory();
+  fetchWeather();
+});
 </script>
 
 <template>
@@ -74,9 +109,24 @@ fetchWeather();
 
     <div v-if="error" class="error">{{ error }}</div>
 
+    <div v-if="historyList.length > 0" class="history-section">
+      <h3 class="history-title">查询历史</h3>
+      <ul class="history-list">
+        <li
+          v-for="(record, index) in historyList"
+          :key="index"
+          class="history-item"
+          @click="queryFromHistory(record)"
+        >
+          <span class="history-city">{{ record.city }}</span>
+          <span class="history-time">{{ record.time }}</span>
+        </li>
+      </ul>
+    </div>
+
     <div v-if="weatherData" class="weather-info">
       <h2>{{ displayedCity }}</h2>
-      
+
       <!-- Hover to switch image feature -->
       <div class="weather-icon-wrapper">
         <div class="weather-icon default-icon">
@@ -93,7 +143,7 @@ fetchWeather();
         <span class="temp">{{ weatherData.wendu }}°C</span>
         <span class="desc">{{ weatherData.ganmao }}</span>
       </div>
-      
+
       <div class="forecast">
         <div v-for="(day, index) in weatherData.forecast" :key="index" class="day-card">
           <div class="date">{{ day.date }}</div>
@@ -192,6 +242,55 @@ button:disabled {
   background: rgba(255, 77, 79, 0.1);
   padding: 10px;
   border-radius: 8px;
+}
+
+.history-section {
+  margin-bottom: 20px;
+}
+
+.history-title {
+  margin: 0 0 10px;
+  font-size: 0.95rem;
+  opacity: 0.75;
+  font-weight: 600;
+  text-align: left;
+}
+
+.history-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.history-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  background: rgba(62, 175, 124, 0.1);
+  border: 1px solid rgba(62, 175, 124, 0.25);
+  cursor: pointer;
+  font-size: 0.85rem;
+  transition: all 0.25s;
+}
+
+.history-item:hover {
+  background: rgba(62, 175, 124, 0.2);
+  border-color: rgba(62, 175, 124, 0.5);
+  transform: translateY(-1px);
+}
+
+.history-city {
+  font-weight: 600;
+}
+
+.history-time {
+  opacity: 0.55;
+  font-size: 0.78rem;
 }
 
 .weather-info {
